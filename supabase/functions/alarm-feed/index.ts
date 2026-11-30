@@ -12,7 +12,17 @@
 // separate from alarm_tokens, so making one never breaks the alarm Shortcut.
 // 2026-11-15: the ?t= JSON also carries flat n / a1_h / a1_m / a2_h / a2_m for the Android MacroDroid macro.
 // JWT verification is OFF on purpose: the shortcut has no session; the personal token is the credential.
+// 2026-11-30: member_prefs.skip_dates [{from,to,note}] — leave/holiday ranges: duties dated inside them are left out of both
+// the alarms and the calendar feed (the roster itself is unchanged).
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
+
+const isIso = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
+/** the roster without the duties that fall inside the member's skip ranges */
+export function withoutSkipped(brief, skip) {
+  const ranges = (Array.isArray(skip) ? skip : []).filter((r) => r && isIso(r.from) && isIso(r.to) && r.from <= r.to);
+  if (!ranges.length || !brief || !Array.isArray(brief.duties)) return brief;
+  return { ...brief, duties: brief.duties.filter((d) => !(d && isIso(d.date) && ranges.some((r) => d.date >= r.from && d.date <= r.to))) };
+}
 
 const ORIGINS = ["https://coolcrew.web.app", "https://tgcrew.web.app"];
 const corsFor = (req) => {
@@ -201,10 +211,10 @@ if (typeof Deno !== "undefined") Deno.serve(async (req) => {
     if (prof?.status !== "approved") return json({ ok: false, message: "บัญชียังไม่ได้รับอนุมัติ" }, 403);
     const [{ data: r }, { data: p }] = await Promise.all([
       admin.from("rosters").select("brief").eq("user_id", tok.user_id).maybeSingle(),
-      admin.from("member_prefs").select("prefs").eq("user_id", tok.user_id).maybeSingle(),
+      admin.from("member_prefs").select("prefs, skip_dates").eq("user_id", tok.user_id).maybeSingle(),
     ]);
     const now = Date.now();
-    const res = computeAlarms(r?.brief, p?.prefs?.settings, now);
+    const res = computeAlarms(withoutSkipped(r?.brief, p?.skip_dates), p?.prefs?.settings, now);
     await admin.from("alarm_tokens").update({ last_used_at: new Date(now).toISOString() }).eq("user_id", tok.user_id);
     return json({ ok: true, generated_at: new Date(now).toISOString(), ...res, ...flatAlarms(res.alarms) });
   } catch (e) {
@@ -224,10 +234,10 @@ async function calFeed(c, ua) {
     if (prof?.status !== "approved") return txt("บัญชียังไม่ได้รับอนุมัติ", 403);
     const [{ data: r }, { data: p }] = await Promise.all([
       admin.from("rosters").select("brief").eq("user_id", tok.user_id).maybeSingle(),
-      admin.from("member_prefs").select("prefs").eq("user_id", tok.user_id).maybeSingle(),
+      admin.from("member_prefs").select("prefs, skip_dates").eq("user_id", tok.user_id).maybeSingle(),
     ]);
     const now = Date.now(), tg = prof?.airline === "TG";
-    const { ics } = computeIcs(r?.brief, p?.prefs?.settings, now, { prefix: tg ? "TG" : "VZ", name: tg ? "TG Crew Roster" : "CoolCrew Roster", uid: tok.user_id.slice(0, 8) });
+    const { ics } = computeIcs(withoutSkipped(r?.brief, p?.skip_dates), p?.prefs?.settings, now, { prefix: tg ? "TG" : "VZ", name: tg ? "TG Crew Roster" : "CoolCrew Roster", uid: tok.user_id.slice(0, 8) });
     // which calendar read it: Apple (iPhone/iPad dataaccessd, Mac CalendarAgent, iCloud) or Google (Google-Calendar-Importer)
     const at = new Date(now).toISOString(), upd = { last_used_at: at };
     if (/google/i.test(ua)) upd.last_google_at = at;
